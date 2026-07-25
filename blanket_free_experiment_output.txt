@@ -1,0 +1,30 @@
+=== robot1 vs robot2 (베이스라인, unknown 32~38%) ===
+  [raw] rot=0.072deg trans=2.65cm inliers=134/336 rs=0.9992
+  [classify_despeckle] rot=0.130deg trans=5.61cm inliers=129/318 rs=1.0037
+  [blanket_free] rot=0.203deg trans=7.04cm inliers=127/360 rs=1.0046
+=== robot1 vs robot3 ===
+  [raw] rot=19.834deg trans=84798.25cm inliers=158/357 rs=0.0116
+  [classify_despeckle] rot=0.057deg trans=1.39cm inliers=65/224 rs=0.9989
+  [blanket_free] 실패: 특이 행렬 (kp1=None kp2=None good=323)
+=== robot1 vs robot4 ===
+  [raw] rot=0.416deg trans=9.73cm inliers=35/124 rs=1.0008
+  [classify_despeckle] rot=0.883deg trans=14.39cm inliers=21/61 rs=1.0046
+  [blanket_free] rot=0.462deg trans=13.56cm inliers=23/87 rs=0.9991
+=== robot1 vs robot5 ===
+  [raw] rot=0.078deg trans=12.36cm inliers=67/206 rs=0.9867
+  [classify_despeckle] rot=0.131deg trans=5.04cm inliers=66/211 rs=0.9951
+  [blanket_free] rot=0.214deg trans=5.20cm inliers=71/305 rs=0.9955
+
+=== probabilistic_haze 노이즈 케이스에서도 확인 ===
+=== robot1 vs robot2+haze(약) ===
+  [raw] rot=0.423deg trans=8.36cm inliers=32/86 rs=0.9926
+  [classify_despeckle] rot=0.224deg trans=5.38cm inliers=97/206 rs=1.0059
+  [blanket_free] rot=0.203deg trans=7.04cm inliers=127/360 rs=1.0046
+=== robot1 vs robot2+haze(중) ===
+  [raw] rot=0.132deg trans=5.32cm inliers=17/70 rs=1.0024
+  [classify_despeckle] rot=0.031deg trans=6.95cm inliers=59/121 rs=1.0051
+  [blanket_free] rot=0.203deg trans=7.04cm inliers=127/360 rs=1.0046
+=== robot1 vs robot2+haze(강) ===
+  [raw] rot=0.104deg trans=3.31cm inliers=14/47 rs=1.0007
+  [classify_despeckle] rot=93.156deg trans=1667.08cm inliers=3/5 rs=0.8202
+  [blanket_free] rot=0.203deg trans=7.04cm inliers=127/360 rs=1.0046

@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>수동 맵 정합 도구 — robot1 vs robot3</title>
+<style>
+  body { font-family: -apple-system, "Noto Sans KR", sans-serif; background:#f7f7f5; margin:0; padding:20px; color:#222; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  p.sub { color:#666; font-size:13px; margin:0 0 16px; }
+  .wrap { display:flex; gap:20px; flex-wrap:wrap; }
+  .canvas-box { background:#fff; border:1px solid #ddd; border-radius:8px; padding:10px; overflow:auto; }
+  canvas { display:block; cursor:grab; background:#fafafa; border-radius:4px; }
+  canvas:active { cursor:grabbing; }
+  .panel { width:300px; background:#fff; border:1px solid #ddd; border-radius:8px; padding:16px; font-size:13px; }
+  .panel h2 { font-size:14px; margin:0 0 10px; }
+  .row { margin-bottom:12px; }
+  label { display:block; margin-bottom:4px; color:#444; }
+  input[type=range] { width:100%; }
+  .btnrow { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  button { border:1px solid #ccc; background:#fafafa; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer; }
+  button:hover { background:#eee; }
+  .result { background:#f0f4fb; border:1px solid #cdd9f2; border-radius:6px; padding:10px; margin-top:14px; font-family:monospace; font-size:12.5px; white-space:pre-wrap; }
+  .legend { display:flex; gap:14px; font-size:12px; color:#444; margin-top:8px; }
+  .legend span { display:inline-flex; align-items:center; gap:5px; }
+  .swatch { width:12px; height:12px; border-radius:2px; display:inline-block; }
+  .gt-box { margin-top:14px; border-top:1px dashed #ccc; padding-top:10px; }
+  .gt-result { font-family:monospace; font-size:12px; color:#a33; margin-top:6px; white-space:pre-wrap; }
+  .hint { color:#888; font-size:11.5px; margin-top:10px; line-height:1.5; }
+</style>
+</head>
+<body>
+
+<h1>수동 맵 정합 도구 — robot1(배경, 검정 벽) vs robot3(파란 오버레이)</h1>
+<p class="sub">자동 정합(raw / classify_despeckle) 결과가 서로 어긋나거나 못 미더울 때, 사람이 직접
+드래그·회전으로 맞춰서 최종 SE(2) 변환(회전+이동)을 구하는 최후 수단 도구입니다. 파란 벽이
+검정 벽 위에 정확히 겹칠 때가 정답입니다.</p>
+
+<div class="wrap">
+  <div class="canvas-box">
+    <canvas id="cv" width="856" height="790"></canvas>
+    <div class="legend">
+      <span><span class="swatch" style="background:#141414"></span>robot1 벽(고정 배경)</span>
+      <span><span class="swatch" style="background:#2563eb"></span>robot3 벽(드래그로 이동)</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>조작</h2>
+    <div class="row">
+      <label>마우스로 파란 오버레이를 드래그 → 이동(translate)</label>
+      <label>회전 (도, °)</label>
+      <input type="range" id="rot" min="-180" max="180" step="0.1" value="0">
+      <div class="btnrow">
+        <button onclick="nudgeRot(-5)">-5°</button>
+        <button onclick="nudgeRot(-0.5)">-0.5°</button>
+        <button onclick="nudgeRot(0.5)">+0.5°</button>
+        <button onclick="nudgeRot(5)">+5°</button>
+      </div>
+    </div>
+    <div class="row">
+      <label>이동 — 큰 폭 (화면이 좁아 드래그로 안 닿을 때 사용)</label>
+      <div class="btnrow">
+        <button onclick="nudge(0,-50)">↑↑ 50px</button>
+        <button onclick="nudge(0,50)">↓↓ 50px</button>
+        <button onclick="nudge(-50,0)">←← 50px</button>
+        <button onclick="nudge(50,0)">→→ 50px</button>
+      </div>
+      <label style="margin-top:8px;">이동 미세조정 (화면 픽셀 단위)</label>
+      <div class="btnrow">
+        <button onclick="nudge(0,-1)">↑</button>
+        <button onclick="nudge(0,1)">↓</button>
+        <button onclick="nudge(-1,0)">←</button>
+        <button onclick="nudge(1,0)">→</button>
+        <button onclick="resetAll()">초기화</button>
+      </div>
+    </div>
+
+    <div class="result" id="result">계산 중...</div>
+    <div class="btnrow">
+      <button onclick="copyResult()">결과 JSON 복사</button>
+    </div>
+
+    <div class="gt-box">
+      <button onclick="toggleGT()">정답과 비교해보기 (테스트용, 접기/펼치기)</button>
+      <div class="gt-result" id="gtResult" style="display:none;"></div>
+    </div>
+
+    <div class="hint">
+      결과의 theta_deg / tx / ty는 registration_core.py의 F_estimated와 동일한 규약(로봇1
+      world 좌표 → 로봇3 world 좌표 SE(2) 변환)입니다. 자동 정합 결과가 못 미더울 때 이 값을
+      그대로 F_estimated 대신 써도 됩니다.
+    </div>
+  </div>
+</div>
+
+<script>
+const BG_IMG_SRC = "data:image/png;base64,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";
+const OV_IMG_SRC = "data:image/png;base64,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";
+
+const MAP1 = {"resolution": 0.05, "origin": [-3.7, -2.9, 0.0], "height": 300, "width": 360};
+const MAP3 = {"resolution": 0.04, "origin": [2.0, 3.0, 0.0], "height": 360, "width": 420};
+const SCALE_FACTOR = 0.7999999999999999;
+const OVERLAY_W = 336;
+const OVERLAY_H = 288;
+const GT = {"theta_deg": -33.0, "tx": 8.12926039632808, "ty": 8.819020944392776};  // {theta_deg, tx, ty} — robot1 -> robot3 실제 정답 (검증용)
+
+const ZOOM = 1.1;  // 화면 표시 배율 (맵1 픽셀 1개 = ZOOM 화면 픽셀)
+                    // (2026-07-25 수정: 예전엔 2.2였는데, 그러면 캔버스가 1312x1180이 되어
+                    // 웬만한 브라우저 창/아티팩트 패널보다 커진다 — 마우스 드래그는 커서가
+                    // 실제로 보이는 뷰포트 밖으로 나가면 그 순간부터 이벤트가 전혀 안 잡히기
+                    // 때문에, 정답이 화면 아래쪽에 있으면 아무리 드래그해도 거기 도달을 못 해서
+                    // 결과가 "그대로"인 것처럼 보였다. 줌을 낮춰서 캔버스 전체가 왠만한 화면에
+                    // 한 번에 들어오게 했다.
+const MARGIN = 230; // 캔버스 여백(화면 픽셀) — 실제 정답처럼 두 맵이 캔버스 가장자리 밖에서
+                     // 겹칠 수도 있으므로 넉넉하게 둔다(아래 ZOOM 기준으로 재계산됨). map1
+                     // 실제 범위는 점선 테두리로 표시.
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+
+let bgImg = new Image(), ovImg = new Image();
+let imgsLoaded = 0;
+function onLoad() { imgsLoaded++; if (imgsLoaded === 2) { render(); } }
+bgImg.onload = onLoad; ovImg.onload = onLoad;
+bgImg.src = BG_IMG_SRC; ovImg.src = OV_IMG_SRC;
+
+// 사용자가 조작하는 상태: 화면(캔버스) 픽셀 단위 이동 tx_screen, ty_screen + 회전(도)
+let state = { txScreen: (MAP1.width*ZOOM - OVERLAY_W*ZOOM)/2, tyScreen: (MAP1.height*ZOOM - OVERLAY_H*ZOOM)/2, rotDeg: 0 };
+
+let dragging = false, dragStart = null, stateStart = null;
+canvas.addEventListener('mousedown', e => {
+  dragging = true;
+  const r = canvas.getBoundingClientRect();
+  dragStart = { x: e.clientX - r.left, y: e.clientY - r.top };
+  stateStart = { ...state };
+});
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  const r = canvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  state.txScreen = stateStart.txScreen + (x - dragStart.x);
+  state.tyScreen = stateStart.tyScreen + (y - dragStart.y);
+  render();
+});
+window.addEventListener('mouseup', () => { dragging = false; });
+
+document.getElementById('rot').addEventListener('input', e => {
+  state.rotDeg = parseFloat(e.target.value);
+  render();
+});
+
+function nudge(dx, dy) { state.txScreen += dx; state.tyScreen += dy; render(); }
+function nudgeRot(d) {
+  state.rotDeg = Math.max(-180, Math.min(180, state.rotDeg + d));
+  document.getElementById('rot').value = state.rotDeg;
+  render();
+}
+function resetAll() {
+  state = { txScreen: (MAP1.width*ZOOM - OVERLAY_W*ZOOM)/2, tyScreen: (MAP1.height*ZOOM - OVERLAY_H*ZOOM)/2, rotDeg: 0 };
+  document.getElementById('rot').value = 0;
+  render();
+}
+
+// --- 3x3 동차좌표 행렬 유틸 (map_utils.py와 동일한 규약) ---
+function matMul(A, B) {
+  const C = [[0,0,0],[0,0,0],[0,0,0]];
+  for (let i=0;i<3;i++) for (let j=0;j<3;j++) { let s=0; for (let k=0;k<3;k++) s += A[i][k]*B[k][j]; C[i][j]=s; }
+  return C;
+}
+function matInv3(M) {
+  const [a,b,c] = M[0], [d,e,f] = M[1], [g,h,i] = M[2];
+  const det = a*(e*i - f*h) - b*(d*i - f*g) + c*(d*h - e*g);
+  const invDet = 1/det;
+  return [
+    [ (e*i-f*h)*invDet, (c*h-b*i)*invDet, (b*f-c*e)*invDet ],
+    [ (f*g-d*i)*invDet, (a*i-c*g)*invDet, (c*d-a*f)*invDet ],
+    [ (d*h-e*g)*invDet, (b*g-a*h)*invDet, (a*e-b*d)*invDet ],
+  ];
+}
+function pixelToWorldMatrix(resolution, ox, oy, height) {
+  return [
+    [resolution, 0, resolution*0.5 + ox],
+    [0, -resolution, resolution*(height-0.5) + oy],
+    [0, 0, 1],
+  ];
+}
+function matScale(s) { return [[s,0,0],[0,s,0],[0,0,1]]; }
+function matRotate(thetaRad) {
+  const c = Math.cos(thetaRad), s = Math.sin(thetaRad);
+  return [[c,-s,0],[s,c,0],[0,0,1]];
+}
+function matTranslate(tx, ty) { return [[1,0,tx],[0,1,ty],[0,0,1]]; }
+function decomposeSE2(M) {
+  const thetaDeg = Math.atan2(M[1][0], M[0][0]) * 180 / Math.PI;
+  return { thetaDeg, tx: M[0][2], ty: M[1][2] };
+}
+
+function computeResult() {
+  const thetaRad = state.rotDeg * Math.PI / 180;
+
+  // 2026-07-25 버그 수정: render()는 오버레이를 "자기 중심(center)" 기준으로 회전시킨다(드래그
+  // UX상 자연스러우니까). 그런데 registration_core.py/estimateAffinePartial2D가 쓰는 표준
+  // 어파인 변환(T_px = Translate * Rotate)은 이미지 "원점(왼쪽 위 모서리)" 기준 회전을
+  // 가정한다 — 이 둘이 회전각이 0이 아닐 때는 서로 다른 변환이라, 화면에서 눈으로 딱 맞춰도
+  // (중심 기준 회전) 계산된 tx/ty는 틀린 값이 나오고 있었다(회전=0일 때만 우연히 일치).
+  // 그래서 여기서 "중심 기준 회전 후의 왼쪽위 모서리 위치"를 먼저 구해서, 그걸 "원점 기준
+  // 회전" 모델의 tx/ty로 변환해준다: effP = P + C - R(theta)*C  (C = 오버레이 중심, 화면 픽셀)
+  const cosT = Math.cos(thetaRad), sinT = Math.sin(thetaRad);
+  const Cx = OVERLAY_W * ZOOM / 2, Cy = OVERLAY_H * ZOOM / 2;
+  const RCx = cosT * Cx - sinT * Cy;
+  const RCy = sinT * Cx + cosT * Cy;
+  const effTxScreen = state.txScreen + Cx - RCx;
+  const effTyScreen = state.tyScreen + Cy - RCy;
+
+  // 화면(캔버스) 픽셀 -> 맵1 픽셀 단위로 환산 (ZOOM으로 나눔)
+  const txPx = effTxScreen / ZOOM;
+  const tyPx = effTyScreen / ZOOM;
+
+  // T_px_3x3: (리사이즈된)robot3 픽셀 -> robot1 픽셀. registration_core.py와 동일하게
+  // "원점 기준 회전 후 이동" 모델 — render()의 화면 표시(중심 기준 회전)와는 위에서 이미
+  // 보정했으므로, 실제로 화면에 보이는 위치를 정확히 반영한다.
+  const T_px = matMul(matTranslate(txPx, tyPx), matRotate(thetaRad));
+
+  const M1_world = pixelToWorldMatrix(MAP1.resolution, MAP1.origin[0], MAP1.origin[1], MAP1.height);
+  const M3_world = pixelToWorldMatrix(MAP3.resolution, MAP3.origin[0], MAP3.origin[1], MAP3.height);
+  const S = matScale(SCALE_FACTOR);
+
+  // F_estimated = M3_world @ inv(S) @ inv(T_px) @ inv(M1_world)  (registration_core.py와 동일 공식)
+  const F = matMul(matMul(matMul(M3_world, matInv3(S)), matInv3(T_px)), matInv3(M1_world));
+  return { ...decomposeSE2(F), T_px };
+}
+
+function render() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.imageSmoothingEnabled = false;
+  // 배경(robot1) — 캔버스 여백(MARGIN)만큼 안쪽에 그린다
+  ctx.drawImage(bgImg, MARGIN, MARGIN, MAP1.width*ZOOM, MAP1.height*ZOOM);
+  // map1의 실제 범위를 점선 테두리로 표시 (그 바깥은 여백일 뿐, robot1의 맵 내용이 아님)
+  ctx.save();
+  ctx.strokeStyle = '#999';
+  ctx.setLineDash([6,4]);
+  ctx.strokeRect(MARGIN, MARGIN, MAP1.width*ZOOM, MAP1.height*ZOOM);
+  ctx.restore();
+
+  // 오버레이(robot3, 미리 스케일된 이미지) — 캔버스 픽셀 좌표계에서 회전+이동
+  ctx.save();
+  ctx.globalAlpha = 0.75;
+  ctx.translate(MARGIN + state.txScreen, MARGIN + state.tyScreen);
+  ctx.translate(OVERLAY_W*ZOOM/2, OVERLAY_H*ZOOM/2);
+  ctx.rotate(state.rotDeg * Math.PI/180);
+  ctx.translate(-OVERLAY_W*ZOOM/2, -OVERLAY_H*ZOOM/2);
+  ctx.drawImage(ovImg, 0, 0, OVERLAY_W*ZOOM, OVERLAY_H*ZOOM);
+  ctx.restore();
+
+  const res = computeResult();
+  document.getElementById('result').textContent =
+    `{\n  "theta_deg": ${res.thetaDeg.toFixed(3)},\n  "tx": ${res.tx.toFixed(4)},\n  "ty": ${res.ty.toFixed(4)}\n}`;
+}
+
+let gtShown = false;
+function updateGTDisplay() {
+  const el = document.getElementById('gtResult');
+  el.style.display = gtShown ? 'block' : 'none';
+  if (!gtShown) return;
+  const res = computeResult();
+  const rotErr = Math.abs(res.thetaDeg - GT.theta_deg);
+  const transErr = Math.hypot(res.tx - GT.tx, res.ty - GT.ty) * 100;
+  el.textContent = `정답: theta=${GT.theta_deg.toFixed(2)}°, tx=${GT.tx.toFixed(3)}, ty=${GT.ty.toFixed(3)}\n`
+    + `현재 오차: 회전 ${rotErr.toFixed(2)}°, 이동 ${transErr.toFixed(1)}cm`;
+}
+function toggleGT() {
+  gtShown = !gtShown;
+  updateGTDisplay();
+}
+// 정답 비교는 드래그할 때마다 갱신되도록
+const origRender = render;
+render = function() { origRender(); updateGTDisplay(); };
+
+function copyResult() {
+  const res = computeResult();
+  const text = JSON.stringify({ theta_deg: res.thetaDeg, tx: res.tx, ty: res.ty }, null, 2);
+  navigator.clipboard.writeText(text).then(() => alert('복사됐습니다:\n' + text));
+}
+</script>
+</body>
+</html>
