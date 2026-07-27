@@ -52,13 +52,19 @@ from map_utils import (RobotMap, mat_translate, mat_rotate, mat_scale, decompose
 
 try:
     import matplotlib.font_manager as fm
-    _KO_FONT_PATH = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-    if os.path.exists(_KO_FONT_PATH):
-        fm.fontManager.addfont(_KO_FONT_PATH)
-        plt.rcParams["font.family"] = fm.FontProperties(fname=_KO_FONT_PATH).get_name()
-        plt.rcParams["axes.unicode_minus"] = False
+    _KO_FONT_CANDIDATES = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",  # Linux
+        r"C:\Windows\Fonts\malgun.ttf",  # Windows (맑은 고딕)
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",  # macOS
+    ]
+    for _ko_font_path in _KO_FONT_CANDIDATES:
+        if os.path.exists(_ko_font_path):
+            fm.fontManager.addfont(_ko_font_path)
+            plt.rcParams["font.family"] = fm.FontProperties(fname=_ko_font_path).get_name()
+            plt.rcParams["axes.unicode_minus"] = False
+            break
 except Exception:
-    pass  # 한글 폰트가 없는 환경(예: 사용자 윈도우 PC의 기본 matplotlib)이면 기본 폰트로 표시됨
+    pass  # 한글 폰트가 없는 환경이면 기본 폰트로 표시됨
 
 
 def find_ground_truth(name1, name2):
@@ -155,6 +161,10 @@ def main():
     ax.set_xlim(-map1.width * 0.3, map1.width * 1.3)
     ax.set_ylim(map1.height * 1.3, -map1.height * 0.3)
     ax.set_title("마우스로 파란 오버레이를 드래그해서 맞추세요 (검정 벽과 겹치면 정답)", fontsize=10)
+    ax.text(0.5, 1.0366,
+            f"resolution: map1={map1.resolution:.4f} m/px, map2={map2.resolution:.4f} m/px "
+            f"(scale_factor = map2/map1 = {scale_factor:.4f})",
+            transform=ax.transAxes, fontsize=8.5, color="#666", ha="center", va="bottom")
     ax.set_xticks([]); ax.set_yticks([])
 
     overlay_extent = [-ov_w / 2.0, ov_w / 2.0, ov_h / 2.0, -ov_h / 2.0]
@@ -168,16 +178,17 @@ def main():
     # 한글 라벨(기본 폰트)과 숫자/JSON(monospace)을 분리한다 — 사용자 환경의 monospace 폰트
     # (예: Windows의 Consolas)는 한글 글리프가 없는 경우가 많아, 같은 텍스트에 한글+monospace를
     # 섞으면 한글 부분이 네모(tofu)로 깨져 보일 수 있다.
-    result_label = fig.text(0.685, 0.615, "결과 (robot1 world -> robot2 world):",
+    result_label = fig.text(0.685, 0.665, "결과 (robot1 world -> robot2 world):",
                              fontsize=10, va="top")
-    result_text = fig.text(0.685, 0.595, "", family="monospace", fontsize=10.5, va="top",
+    result_text = fig.text(0.685, 0.615, "", family="monospace", fontsize=10, va="top",
                             bbox=dict(boxstyle="round", fc="#eef2fb", ec="#cdd9f2"))
-    gt_text = fig.text(0.685, 0.40, "", fontsize=9.5, va="top", color="#a33")
+    gt_text = fig.text(0.685, 0.36, "", fontsize=9.5, va="top", color="#a33")
 
     gt_shown = {"on": False}
 
     def refresh():
         overlay_im.set_transform(overlay_transform())
+        slider_val_text.set_text(f"{state['rot_deg']:.1f}°")
         res = compute_result()
         result_text.set_text(
             "{\n"
@@ -222,13 +233,35 @@ def main():
     def on_release(event):
         drag["active"] = False
 
+    # --- 마우스 휠 확대/축소 (커서 위치 기준) ---
+    def on_scroll(event):
+        if event.inaxes != ax or event.xdata is None:
+            return
+        zoom_factor = 0.9 if event.button == "up" else 1.1
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+        x, y = event.xdata, event.ydata
+        new_xlim = (x + (xlim[0] - x) * zoom_factor, x + (xlim[1] - x) * zoom_factor)
+        new_ylim = (y + (ylim[0] - y) * zoom_factor, y + (ylim[1] - y) * zoom_factor)
+        ax.set_xlim(new_xlim)
+        ax.set_ylim(new_ylim)
+        fig.canvas.draw_idle()
+
     fig.canvas.mpl_connect("button_press_event", on_press)
     fig.canvas.mpl_connect("motion_notify_event", on_motion)
+    fig.canvas.mpl_connect("scroll_event", on_scroll)
     fig.canvas.mpl_connect("button_release_event", on_release)
 
     # --- 회전 슬라이더 ---
     ax_slider = fig.add_axes([0.685, 0.90, 0.27, 0.03])
     slider = Slider(ax_slider, "회전(°)", -180.0, 180.0, valinit=0.0, valstep=0.1)
+    # 기본 valtext 위치(축 오른쪽 바깥, x=1.02)는 화면/figure 오른쪽 경계에 걸쳐 잘려 보인다.
+    # 단순히 위치만 옮기면 Slider 내부의 blit 배경 캐시가 옛 위치 기준으로 남아있어
+    # 드래그 시 이전 숫자가 지워지지 않고 겹쳐 그려져(깨져 보임) 문제가 생긴다.
+    # 그래서 기본 valtext는 아예 숨기고 별도의 텍스트로 직접 표시한다.
+    slider.valtext.set_visible(False)
+    slider_val_text = ax_slider.text(0.5, 0.5, "0.0°", transform=ax_slider.transAxes,
+                                      fontsize=9, ha="center", va="center")
 
     def on_slider(val):
         state["rot_deg"] = float(val)
@@ -280,7 +313,7 @@ def main():
         state["rot_deg"] = 0.0
         slider.set_val(0.0)  # -> on_slider -> refresh()
 
-    ax_reset = fig.add_axes([0.685, 0.68, 0.27, 0.04])
+    ax_reset = fig.add_axes([0.685, 0.695, 0.27, 0.04])
     btn_reset = Button(ax_reset, "초기화")
     btn_reset.on_clicked(reset_all)
 
@@ -288,7 +321,7 @@ def main():
         gt_shown["on"] = not gt_shown["on"]
         refresh()
 
-    ax_gt = fig.add_axes([0.685, 0.485, 0.27, 0.04])
+    ax_gt = fig.add_axes([0.685, 0.40, 0.27, 0.04])
     btn_gt = Button(ax_gt, "정답과 비교 (토글)")
     btn_gt.on_clicked(toggle_gt)
 
@@ -305,15 +338,18 @@ def main():
         except Exception:
             pass
 
-    ax_save = fig.add_axes([0.685, 0.30, 0.27, 0.04])
+    ax_save = fig.add_axes([0.685, 0.22, 0.27, 0.04])
     btn_save = Button(ax_save, "결과 저장 (manual_alignment_result.json)")
     btn_save.on_clicked(save_result)
 
-    fig.text(0.685, 0.22,
-              "결과의 theta_deg/tx/ty는 registration_core.py의 F_estimated와 동일한 규약\n"
-              "(robot1 world 좌표 -> robot2 world 좌표 SE(2) 변환)입니다. 자동 정합 결과가\n"
-              "못 미더울 때 이 값을 그대로 F_estimated 대신 써도 됩니다.",
-              fontsize=8.5, color="#888", va="top")
+    fig.text(0.685, 0.16,
+              "결과의 theta_deg/tx/ty는\n"
+              "registration_core.py의 F_estimated와\n"
+              "동일한 규약(robot1 world 좌표 ->\n"
+              "robot2 world 좌표 SE(2) 변환)입니다.\n"
+              "자동 정합 결과가 못 미더울 때 이 값을\n"
+              "그대로 F_estimated 대신 써도 됩니다.",
+              fontsize=8, color="#888", va="top")
 
     refresh()
     plt.show()
