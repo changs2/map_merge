@@ -51,19 +51,28 @@ def run_one(map1, map2_noisy, gt, preprocess):
                 "n_kp2": res.get("n_kp2"), "n_good": res.get("n_good"),
                 "n_inliers": res.get("n_inliers")}, res
 
+    method = res.get("method", "ORB")
     rot_err = float(abs(res["theta_deg"] - gt["theta_deg"]))
     trans_err = float(np.hypot(res["tx"] - gt["tx"], res["ty"] - gt["ty"]) * 100)
-    residual_scale = res["residual_scale"]
-    diverged = bool(abs(residual_scale - 1.0) > 0.3 or trans_err > 1000 or rot_err > 45)
+    residual_scale = res.get("residual_scale")
+    # correlation 폴백은 스케일을 known-resolution 비율로 고정해서 쓰므로 ORB의
+    # "잔여 스케일 발산" 개념이 없다 -> 이동/회전 오차만으로 발산 여부를 판단한다.
+    if residual_scale is not None:
+        diverged = bool(abs(residual_scale - 1.0) > 0.3 or trans_err > 1000 or rot_err > 45)
+    else:
+        diverged = bool(trans_err > 1000 or rot_err > 45)
     iou, _, _ = (None, None, None)
     if not diverged:
         iou, _, _ = wall_iou_common_area(map1, map2_noisy, res["F_estimated"])
 
     row = {
         "ok": True,
-        "n_kp1": res["n_kp1"], "n_kp2": res["n_kp2"], "n_good": res["n_good"],
-        "n_inliers": res["n_inliers"], "inlier_ratio": round(res["inlier_ratio"], 3),
-        "residual_scale": round(residual_scale, 4),
+        "method": method,
+        "n_kp1": res.get("n_kp1"), "n_kp2": res.get("n_kp2"), "n_good": res.get("n_good"),
+        "n_inliers": res.get("n_inliers"),
+        "inlier_ratio": round(res["inlier_ratio"], 3) if res.get("inlier_ratio") is not None else None,
+        "residual_scale": round(residual_scale, 4) if residual_scale is not None else None,
+        "correlation_score": round(res["correlation_score"], 4) if res.get("correlation_score") is not None else None,
         "rot_err_deg": round(rot_err, 3), "trans_err_cm": round(trans_err, 2),
         "wall_iou": round(iou, 3) if iou is not None else None,
         "diverged": diverged,
@@ -96,10 +105,12 @@ def main():
 
         for tag, row in [("raw(전처리없음)", row_raw), ("preprocessed(전처리만)", row_pre),
                          ("auto(권장·기본값)", row_auto)]:
+            rs_str = f"{row['residual_scale']:.4f}" if row.get("residual_scale") is not None else "N/A"
+            method_str = row.get("method", "ORB")
             print(f"[{level} / {tag}] " + (
                 f"회전오차={row['rot_err_deg']:.3f}deg 이동오차={row['trans_err_cm']:.2f}cm "
-                f"인라이어={row['n_inliers']}/{row['n_good']} residual_scale={row['residual_scale']:.4f} "
-                f"diverged={row['diverged']}" if row["ok"] else f"실패: {row.get('reason')}"
+                f"인라이어={row['n_inliers']}/{row['n_good']} residual_scale={rs_str} "
+                f"method={method_str} diverged={row['diverged']}" if row["ok"] else f"실패: {row.get('reason')}"
             ))
             rows.append({"level": level, "gray_pixel_fraction": round(gray_frac, 4),
                          "mode": tag, **row})
@@ -112,9 +123,9 @@ def main():
         cv2.imwrite(f"noisy_example_probabilistic_haze_{level}.png", noisy_img)
 
     with open("realistic_slam_noise_results.csv", "w", newline="", encoding="utf-8-sig") as f:
-        fieldnames = ["level", "mode", "gray_pixel_fraction", "ok", "reason", "n_kp1", "n_kp2",
-                      "n_good", "n_inliers", "inlier_ratio", "residual_scale", "rot_err_deg",
-                      "trans_err_cm", "wall_iou", "diverged"]
+        fieldnames = ["level", "mode", "gray_pixel_fraction", "ok", "method", "reason", "n_kp1", "n_kp2",
+                      "n_good", "n_inliers", "inlier_ratio", "residual_scale", "correlation_score",
+                      "rot_err_deg", "trans_err_cm", "wall_iou", "diverged"]
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for r in rows:
@@ -191,6 +202,18 @@ def make_visuals(map1, level, map2_noisy, res_raw, res_pre, res_auto, row_raw, r
     for tag, res, row in [("raw", res_raw, row_raw), ("preprocessed", res_pre, row_pre),
                           ("auto", res_auto, row_auto)]:
         if not row.get("ok"):
+            continue
+        if row.get("method") == "correlation":
+            # 상관관계 폴백은 키포인트/매칭 개념이 없어 drawMatches를 쓸 수 없다 -> 대신
+            # 정합에 쓰인 OCCUPIED 마스크 두 장을 나란히 저장해 대체한다.
+            mask1_u8 = (res["mask1"] * 255).astype(np.uint8)
+            mask2_u8 = (res["mask2_resized"] * 255).astype(np.uint8)
+            h = max(mask1_u8.shape[0], mask2_u8.shape[0])
+            pad = lambda m: cv2.copyMakeBorder(m, 0, h - m.shape[0], 0, 0, cv2.BORDER_CONSTANT, value=0)
+            side_by_side = np.hstack([pad(mask1_u8), pad(mask2_u8)])
+            cv2.imwrite(f"match_probabilistic_haze_{level}_{tag}.png", side_by_side)
+            print(f"저장: match_probabilistic_haze_{level}_{tag}.png "
+                  f"(correlation_score={row.get('correlation_score')}, method=correlation)")
             continue
         img1_show = map1.image
         img2_show = res["img2_resized"]

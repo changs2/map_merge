@@ -10,6 +10,26 @@ import numpy as np
 import cv2
 
 from map_utils import UNKNOWN, mat_scale, decompose_se2, classify_occupancy
+from registration_correlation import register_correlation
+
+# residual_scale이 이 범위를 벗어나면 ORB+RANSAC 결과를 "신뢰 가능"으로 치지 않는다
+# (다른 문서에서도 이미 이 [0.7, 1.3] 기준을 발산 감지에 쓰고 있음 — 여기서도 동일 기준 재사용).
+_RESIDUAL_SCALE_OK_RANGE = (0.7, 1.3)
+# 상관관계 폴백 결과도 무조건 믿지 않는다 — occupied 픽셀이 너무 적게 남은 극단적 침식(erosion)
+# 케이스에서는 상관관계 자체도 낮은 점수로 엉뚱한 위치에 안착하는 걸 실측으로 확인했다
+# (12_correlation_registration_test.py 참고). 이 임계값 미만이면 상관관계도 실패로 취급한다.
+_MIN_CORRELATION_SCORE = 0.4
+
+
+def _orb_result_reliable(res):
+    """ok=True인 ORB 결과라도 residual_scale이 [0.7, 1.3] 밖이면 신뢰하지 않는다.
+    코너를 둥글게 뭉개는 것 같은 노이즈에서는 RANSAC이 "그럴듯하지만 완전히 틀린"
+    변환에 확신을 갖고 수렴해버리는 경우가 있는데(반복 구조 앨리어싱과 같은 종류의
+    문제), 이때도 ok=True로 나오기 때문에 ok만으로는 구분이 안 된다."""
+    if not res.get("ok"):
+        return False
+    lo, hi = _RESIDUAL_SCALE_OK_RANGE
+    return lo <= res.get("residual_scale", -1.0) <= hi
 
 
 def filter_keypoints_away_from_unknown(kps, des, image, margin=6):
@@ -64,16 +84,51 @@ def register_maps(map1, map2, ratio_thresh=0.8, ransac_thresh=3.0, nfeatures=400
             score_pre = abs(res_pre["residual_scale"] - 1.0)
             score_raw = abs(res_raw["residual_scale"] - 1.0)
             if abs(score_pre - score_raw) < 1e-6:
-                return res_pre if res_pre["n_inliers"] >= res_raw["n_inliers"] else res_raw
-            return res_pre if score_pre < score_raw else res_raw
-        if ok_pre:
+                best_orb = res_pre if res_pre["n_inliers"] >= res_raw["n_inliers"] else res_raw
+            else:
+                best_orb = res_pre if score_pre < score_raw else res_raw
+        else:
+            best_orb = res_pre if ok_pre else (res_raw if ok_raw else None)
+
+        # "믿을 만한" ORB 결과가 하나라도 있으면(=ok이고 residual_scale이 정상 범위) 그걸 쓴다.
+        if best_orb is not None and _orb_result_reliable(best_orb):
+            return best_orb
+        if _orb_result_reliable(res_pre):
             return res_pre
-        if ok_raw:
+        if _orb_result_reliable(res_raw):
             return res_raw
-        # 둘 다 실패 — 전처리 쪽 실패 사유를 대표로 반환하되, raw 쪽 사유도 남겨서
-        # 나중에 디버깅할 때 둘 다 왜 실패했는지 볼 수 있게 한다.
-        res_pre["reason_raw_also_failed"] = res_raw.get("reason")
-        return res_pre
+
+        # 여기 도달했다는 건 raw/전처리 둘 다 "믿을 만한" 결과가 아니라는 뜻이다 — 아예
+        # 실패(특징점/매칭 부족, RANSAC 실패, 특이 행렬)했거나, ok=True이긴 한데
+        # residual_scale이 [0.7, 1.3] 밖이라 사실상 발산한 것과 같다(코너를 둥글게 뭉개는
+        # 노이즈에서 실측: ok=True인데 residual_scale=0.0005, 이동 오차가 수십만 cm였음 —
+        # "성공"이라고 자체 보고하는 조용한 오답이 제일 위험하다). 이럴 때 상관관계 폴백을
+        # 시도한다 — ORB와 달리 국소 코너의 유일성에 의존하지 않고 벽 실루엣 전체를 비교하므로
+        # 코너가 뭉개지거나(원형 기둥, 반복 구조) 부족한 상황에 상대적으로 강하다.
+        res_corr = register_correlation(map1, map2)
+        corr_reliable = res_corr["ok"] and res_corr.get("correlation_score", 0.0) >= _MIN_CORRELATION_SCORE
+        if corr_reliable:
+            res_corr["preprocess_used"] = "correlation_fallback"
+            res_corr["orb_result_pre"] = {"ok": res_pre.get("ok"), "reason": res_pre.get("reason"),
+                                           "residual_scale": res_pre.get("residual_scale")}
+            res_corr["orb_result_raw"] = {"ok": res_raw.get("ok"), "reason": res_raw.get("reason"),
+                                           "residual_scale": res_raw.get("residual_scale")}
+            return res_corr
+
+        # 상관관계도 못 믿겠으면(occupied 픽셀이 너무 적거나 점수가 낮음) 실패로 반환한다.
+        # 셋 중 가장 정보가 많아 보이는 ORB 결과(전처리 쪽)를 대표로 삼되, 나머지 두 시도의
+        # 사유도 다 남겨서 디버깅에 쓸 수 있게 한다.
+        fallback_report = res_pre if res_pre.get("ok") is False else res_raw
+        fallback_report = dict(fallback_report)
+        fallback_report["ok"] = False
+        fallback_report.setdefault("reason", "ORB 결과 신뢰 불가(residual_scale 범위 밖)")
+        fallback_report["reason_raw_also_failed"] = res_raw.get("reason") if not ok_raw else \
+            f"residual_scale={res_raw.get('residual_scale')} (범위 밖)"
+        fallback_report["reason_correlation_also_failed"] = (
+            res_corr.get("reason") if not res_corr["ok"]
+            else f"correlation_score={res_corr.get('correlation_score'):.3f} (임계값 {_MIN_CORRELATION_SCORE} 미만)"
+        )
+        return fallback_report
 
     res = _register_maps_once(map1, map2, ratio_thresh, ransac_thresh, nfeatures, fast_threshold, preprocess)
     res["preprocess_used"] = preprocess
